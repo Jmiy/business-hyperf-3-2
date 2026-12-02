@@ -689,16 +689,72 @@ trait BaseDb
 
     /**
      * 清除动态分表建表 Redis 标记（swap/drop 后避免脏缓存跳过 CREATE TABLE）.
+     * @param string $connection 数据库连接池的名称=>databases.$connection
+     * @param string $table 没有前缀的表名
      */
-    public static function clearCreateTableMarker(string $connection, string $logicalTable): void
+    public static function clearCreateTableMarker(string $connection, string $table): void
     {
-        if ($connection === '' || $logicalTable === '') {
+        if ($connection === '' || $table === '') {
             return;
         }
 
-        $key = static::getLockKey($connection, $logicalTable, [Constant::CACHE_CREATE_TABLE_MARKER]);
-
+        $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
         static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK)->delete($key);
+    }
+
+    /**
+     * 动态创建表.
+     * @param array|string $connection 数据库连接池的名称=>databases.$connection
+     * @param array|string $table 没有前缀的表名
+     * @param null|bool $isThrowableDropTable 是否异常删除表 true:是 false:否 默认：false
+     * @param null|string $tableTemplate 表模版
+     * @param null|string $tablePrefix 表前缀
+     */
+    public static function handleDynamicCreateTable(
+        array|string $connection,
+        array|string $table,
+        ?bool $isThrowableDropTable = false,
+        ?string $tableTemplate = null,
+        ?string $tablePrefix = null
+    ): bool {
+        $rs = true;
+
+        //        $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
+        //        $expiryTime = 86400; // 默认缓存 24小时
+
+        $tableTemplate = $tableTemplate === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . static::getModelAlias()::TABLE_PREFIX) : $tableTemplate;
+        if (empty($tableTemplate)) {
+            return $rs;
+        }
+        $tablePrefix = $tablePrefix === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'prefix') : $tablePrefix;
+
+        $retryCreateTableMarker = 0;
+        createTableMarkerBeginning:
+        try {
+            // 动态创建表
+            //            $redis = static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK);
+            //            if (! $redis->has($key)) {
+            $tableData = [
+                $tablePrefix . $table => $tableTemplate,
+            ];
+            $rs = static::createTable($connection, $tableData, false, $isThrowableDropTable);
+            //                $redis->set($key, 1, $expiryTime);
+            //            }
+        } catch (Throwable $throwable) {
+            if ($retryCreateTableMarker < 10) {
+                $retryCreateTableMarker = $retryCreateTableMarker + 1;
+                Coroutine::sleep(rand(1, 10));
+                goto createTableMarkerBeginning;
+            }
+
+            go(function () use ($throwable) {
+                throw $throwable;
+            });
+
+            $rs = false;
+        }
+
+        return $rs;
     }
 
     /**
@@ -721,35 +777,7 @@ trait BaseDb
         $connection = data_get($baseConfig, Constant::CONNECTION);
         $table = data_get($baseConfig, Constant::DB_EXECUTION_PLAN_TABLE);
 
-        $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
-        //        $expiryTime = config('app.pt.ttl_token');//默认缓存3600秒
-        $expiryTime = 86400; // 默认缓存 24小时
-
-        $retryCreateTableMarker = 0;
-        createTableMarkerBeginning:
-        try {
-            // 创建子任务日志表
-            $redis = static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK);
-            if (! $redis->has($key)) {
-                //                loger('sys', 'sys')->debug(sprintf('[' . static::class . '::' . __FUNCTION__ . '] [connection: %s] [table: %s].', $connection, $table));
-                $tableData = [
-                    config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'prefix') . $table => config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . static::getModelAlias()::TABLE_PREFIX),
-                ];
-                static::createTable($connection, $tableData, false, $isThrowableDropTable);
-
-                $redis->set($key, 1, $expiryTime);
-            }
-        } catch (Throwable $throwable) {
-            if ($retryCreateTableMarker < 10) {
-                $retryCreateTableMarker = $retryCreateTableMarker + 1;
-                Coroutine::sleep(rand(1, 10));
-                goto createTableMarkerBeginning;
-            }
-
-            go(function () use ($throwable) {
-                throw $throwable;
-            });
-        }
+        static::handleDynamicCreateTable($connection, $table, $isThrowableDropTable);
 
         return $baseConfig;
     }
@@ -762,7 +790,7 @@ trait BaseDb
      */
     public static function getCurrentModel(array|string $connection, array|string $table)
     {
-        static::handleParameters($connection, $table);
+//                static::handleParameters($connection, $table);
 
         $retry = 0;
         beginning:
@@ -834,22 +862,6 @@ trait BaseDb
         }
 
         return $rs;
-        //        $method = __FUNCTION__;
-        //        $lockParameters = [
-        //            function () use ($method, $connection, $table, $platform, $_table) {
-        // //                loger('sys', 'sys')->debug(sprintf('[' . static::class . '::' . $method . '] [connection: %s] [table: %s].', $connection, $table));
-        //                $tableData = [
-        //                    config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'prefix') . $table => config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . (static::getModelAlias()::TABLE_PREFIX))
-        //                ];
-        //                static::createTable($connection, $tableData, true);
-        //
-        //                $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
-        //                $expiryTime = config('app.pt.ttl_token');//默认缓存3600秒
-        //                return static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK)->set($key, 1, $expiryTime);
-        //            }
-        //        ];
-        //
-        //        return static::handleLock([static::getLockKey($connection, $table, [$method])], $lockParameters);
     }
 
     /**
@@ -919,7 +931,7 @@ trait BaseDb
         ?bool $isGetId = false,
         ?bool $isThrowableDropTable = false
     ) {
-        static::handleParameters($connection, $table, $isThrowableDropTable);
+        //        static::handleParameters($connection, $table, $isThrowableDropTable);
 
         return static::insert($data, $isGetId, $connection, $table);
     }
@@ -941,7 +953,7 @@ trait BaseDb
         ?array $handleData = [],
         ?bool $isThrowableDropTable = false
     ) {
-        static::handleParameters($connection, $table, $isThrowableDropTable);
+        //        static::handleParameters($connection, $table, $isThrowableDropTable);
 
         return static::update($where, $data, $handleData, $connection, $table);
     }
@@ -963,7 +975,7 @@ trait BaseDb
         ?array $handleData = [],
         ?bool $isThrowableDropTable = false
     ) {
-        static::handleParameters($connection, $table, $isThrowableDropTable);
+        //        static::handleParameters($connection, $table, $isThrowableDropTable);
 
         return static::delete($where, $handleData, $connection, $table); // 逻辑删除
     }
@@ -990,7 +1002,7 @@ trait BaseDb
         ?array $handleData = [],
         ?bool $isThrowableDropTable = false
     ) {
-        static::handleParameters($connection, $table, $isThrowableDropTable);
+        //        static::handleParameters($connection, $table, $isThrowableDropTable);
 
         return static::updateOrCreate($where, $data, $handleData, $connection, $table); // 更新或者新增记录
     }

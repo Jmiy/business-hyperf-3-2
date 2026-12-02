@@ -12,17 +12,18 @@ declare(strict_types=1);
 
 namespace Business\Hyperf\Database\Events;
 
-use Hyperf\Database\Model\Builder;
+use Hyperf\Di\Aop\ProceedingJoinPoint;
 use Throwable;
 
 class QueryExceptionEvent
 {
     /**
      * Create a new event instance.
-     * @param Builder $builder 模型构建者
+     * @param ProceedingJoinPoint $proceedingJoinPoint ProceedingJoinPoint
      * @param null|Throwable $throwable 异常
+     * @param null|array $context 上下文
      */
-    public function __construct(public Builder $builder, public ?Throwable $throwable = null)
+    public function __construct(public ProceedingJoinPoint $proceedingJoinPoint, public ?Throwable $throwable = null, public ?array $context = null)
     {
     }
 }

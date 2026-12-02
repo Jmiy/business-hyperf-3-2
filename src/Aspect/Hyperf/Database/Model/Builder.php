@@ -14,7 +14,11 @@ namespace Business\Hyperf\Aspect\Hyperf\Database\Model;
 
 use Business\Hyperf\Constants\Constant;
 use Business\Hyperf\Database\Events\QueryExceptionEvent;
+use Business\Hyperf\Database\Events\QueryExecutedEvent;
+use Business\Hyperf\Service\Traits\BaseDb;
+use Business\Hyperf\Service\Traits\HandleCache;
 use Hyperf\Context\ApplicationContext;
+use Hyperf\Context\Context;
 use Hyperf\Database\Model\Builder as ModelBuilder;
 use Hyperf\Database\Model\Model;
 use Hyperf\Di\Annotation\Aspect;
@@ -25,6 +29,7 @@ use Throwable;
 
 use function Hyperf\Collection\data_get;
 use function Hyperf\Collection\data_set;
+use function Hyperf\Config\config;
 use function Hyperf\Coroutine\go;
 use function Hyperf\Support\call;
 use function Hyperf\Tappable\tap;
@@ -33,6 +38,9 @@ use function Hyperf\Tappable\tap;
 #[Aspect(classes: [ModelBuilder::class], annotations: [])]
 class Builder extends AbstractAspect
 {
+    use HandleCache;
+    use BaseDb;
+
     public static $dbOperation = [
         0 => Constant::DB_OPERATION_SELECT,
         1 => Constant::DB_OPERATION_INSERT,
@@ -273,24 +281,87 @@ class Builder extends AbstractAspect
 
     public function process(ProceedingJoinPoint $proceedingJoinPoint)
     {
+        $className = $proceedingJoinPoint->className;
+        $methodName = $proceedingJoinPoint->methodName;
+
+        $retryKey = 'aop:context:db:retry:' . $className . ':' . $methodName;
+        $retryNum = Context::get($retryKey, 0);
+
+        //        $_ = uniqid();
+        //        var_dump(__METHOD__, $retryKey.':'.$_, $retryNum);
+
+        $result = null;
         try {
             $method = 'aop_' . $proceedingJoinPoint->methodName;
             if (method_exists($this, $method)) {
-                return call([$this, $method], [$proceedingJoinPoint]);
+                $result = call([$this, $method], [$proceedingJoinPoint]);
+            } else {
+                $result = $proceedingJoinPoint->process();
             }
-            return $proceedingJoinPoint->process();
-        } catch (Throwable $throwable) {
+
+            // 成功时派发 QueryExecutedEvent
             try {
                 if (ApplicationContext::hasContainer()) {
                     $eventDispatcher = ApplicationContext::getContainer()->get(EventDispatcherInterface::class);
-                    $eventDispatcher->dispatch(new QueryExceptionEvent($proceedingJoinPoint->getInstance(), $throwable));
+                    $eventDispatcher->dispatch(new QueryExecutedEvent($proceedingJoinPoint));
                 }
             } catch (Throwable $_throwable) {
                 go(function () use ($_throwable) {
                     throw $_throwable;
                 });
             }
+
+            return $result;
+        } catch (Throwable $throwable) {
+            // 失败时派发 QueryExceptionEvent
+            try {
+                if (ApplicationContext::hasContainer()) {
+                    $eventDispatcher = ApplicationContext::getContainer()->get(EventDispatcherInterface::class);
+                    $eventDispatcher->dispatch(new QueryExceptionEvent($proceedingJoinPoint, $throwable));
+                }
+            } catch (Throwable $_throwable) {
+                go(function () use ($_throwable) {
+                    throw $_throwable;
+                });
+            }
+
+            // 处理表不存在异常
+            try {
+                $throwableMessage = $throwable->getMessage();
+                if (stripos($throwableMessage, 'Base table or view not found') !== false && stripos($throwableMessage, "doesn't exist") !== false) {
+                    $model = $proceedingJoinPoint->getInstance()->getModel();
+                    if (! empty($model::TABLE_PREFIX)) {
+                        $connection = $model->getConnectionName();
+                        $tableTemplate = config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . $model::TABLE_PREFIX);
+                        $table = $model->getTable();
+
+                        if (! empty($tableTemplate)) {
+                            //                            var_dump(__METHOD__, $throwableMessage, $tableTemplate, $connection, $table);
+                            static::clearCreateTableMarker($connection, $table);
+                            static::handleDynamicCreateTable($connection, $table, false, $tableTemplate);
+
+                            if ($retryNum < 2) {
+                                $retryNum = $retryNum + 1;
+                                Context::set($retryKey, $retryNum);
+
+                                return call([$proceedingJoinPoint->getInstance(), $proceedingJoinPoint->methodName], $proceedingJoinPoint->getArguments());
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable $_throwable) {
+                go(function () use ($_throwable) {
+                    throw $_throwable;
+                });
+            }
+
             throw $throwable;
+        } finally {
+            //            var_dump(__METHOD__, $retryKey.':'.$_, Context::has($retryKey));
+            // 无论成功还是抛出异常，都在 finally 中清理重试上下文，防止污染后续请求
+            if (Context::has($retryKey)) {
+                Context::destroy($retryKey);
+            }
         }
     }
 }
