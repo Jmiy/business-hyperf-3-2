@@ -1134,7 +1134,6 @@ SELECT COUNT(*) AS `row_count` FROM {$table} WHERE ({$where});";
         // //            'sqlData' => $sqlData,
         //            'rs' => $rs,
         //        ]);
-
         return [
             'table' => $table,
             'connectionName' => $connectionName,
