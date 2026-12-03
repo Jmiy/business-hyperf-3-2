@@ -287,8 +287,8 @@ class Builder extends AbstractAspect
         $retryKey = 'aop:context:db:retry:' . $className . ':' . $methodName;
         $retryNum = Context::get($retryKey, 0);
 
-        //        $_ = uniqid();
-        //        var_dump(__METHOD__, $retryKey.':'.$_, $retryNum);
+        //        $debug = __METHOD__ . ':' . $retryKey . ':' . uniqid();
+        //        var_dump($debug, $retryNum);
 
         $result = null;
         try {
@@ -336,13 +336,11 @@ class Builder extends AbstractAspect
                         $table = $model->getTable();
 
                         if (! empty($tableTemplate)) {
-                            //                            var_dump(__METHOD__, $throwableMessage, $tableTemplate, $connection, $table);
-                            static::clearCreateTableMarker($connection, $table);
-                            static::handleDynamicCreateTable($connection, $table, false, $tableTemplate);
+                            //                            var_dump($debug, $throwableMessage, $tableTemplate, $connection, $table);
+                            $isCreateTableSuccessful = static::handleDynamicCreateTable($connection, $table, false, true, $tableTemplate);
 
-                            if ($retryNum < 2) {
-                                $retryNum = $retryNum + 1;
-                                Context::set($retryKey, $retryNum);
+                            if ($isCreateTableSuccessful && $retryNum < 2) {
+                                Context::set($retryKey, $retryNum + 1);
 
                                 return call([$proceedingJoinPoint->getInstance(), $proceedingJoinPoint->methodName], $proceedingJoinPoint->getArguments());
                             }
@@ -357,7 +355,7 @@ class Builder extends AbstractAspect
 
             throw $throwable;
         } finally {
-            //            var_dump(__METHOD__, $retryKey.':'.$_, Context::has($retryKey));
+            //            var_dump($debug, Context::has($retryKey));
             // 无论成功还是抛出异常，都在 finally 中清理重试上下文，防止污染后续请求
             if (Context::has($retryKey)) {
                 Context::destroy($retryKey);

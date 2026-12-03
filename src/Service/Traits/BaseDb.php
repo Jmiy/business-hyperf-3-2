@@ -707,6 +707,7 @@ trait BaseDb
      * @param array|string $connection 数据库连接池的名称=>databases.$connection
      * @param array|string $table 没有前缀的表名
      * @param null|bool $isThrowableDropTable 是否异常删除表 true:是 false:否 默认：false
+     * @param null|bool $isCompulsionCreateTable 是否强制创建表 true:是 false:否 默认：false
      * @param null|string $tableTemplate 表模版
      * @param null|string $tablePrefix 表前缀
      */
@@ -714,47 +715,87 @@ trait BaseDb
         array|string $connection,
         array|string $table,
         ?bool $isThrowableDropTable = false,
+        ?bool $isCompulsionCreateTable = false,
         ?string $tableTemplate = null,
         ?string $tablePrefix = null
     ): bool {
-        $rs = true;
-
-        //        $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
-        //        $expiryTime = 86400; // 默认缓存 24小时
+        $isCreateTableSuccessful = null;
 
         $tableTemplate = $tableTemplate === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . static::getModelAlias()::TABLE_PREFIX) : $tableTemplate;
         if (empty($tableTemplate)) {
             return $rs;
         }
         $tablePrefix = $tablePrefix === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'prefix') : $tablePrefix;
+        $tableData = [
+            $tablePrefix . $table => $tableTemplate,
+        ];
 
-        $retryCreateTableMarker = 0;
-        createTableMarkerBeginning:
+        // 如果不是强制创建表，就判断表缓存是否存在
+        if (! $isCompulsionCreateTable) {
+            $key = static::getLockKey($connection, $table, [Constant::CACHE_CREATE_TABLE_MARKER]);
+            $expiryTime = 86400; // 默认缓存 24小时
+
+            $retryHasCreateTableMarker = 0;
+            hasCreateTableMarkerBeginning:
+            try {
+                $redis = static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK);
+                // 如果表缓存存在，就直接返回创建表成功
+                if ($redis->has($key)) {
+                    return true;
+                }
+            } catch (Throwable $throwable) {
+                if ($retryHasCreateTableMarker < 2) {
+                    ++$retryHasCreateTableMarker;
+                    Coroutine::sleep(rand(1, 3));
+                    goto hasCreateTableMarkerBeginning;
+                }
+
+                go(function () use ($throwable) {
+                    throw $throwable;
+                });
+            }
+        }
+
+        // 创建表
+        $retryCreateTable = 0;
+        createTableBeginning:
         try {
-            // 动态创建表
-            //            $redis = static::getCacheDriver(Constant::CACHE_CONNECTION_POOL_TASK);
-            //            if (! $redis->has($key)) {
-            $tableData = [
-                $tablePrefix . $table => $tableTemplate,
-            ];
-            $rs = static::createTable($connection, $tableData, false, $isThrowableDropTable);
-            //                $redis->set($key, 1, $expiryTime);
-            //            }
+            $isCreateTableSuccessful = static::createTable($connection, $tableData, false, $isThrowableDropTable);
         } catch (Throwable $throwable) {
-            if ($retryCreateTableMarker < 10) {
-                $retryCreateTableMarker = $retryCreateTableMarker + 1;
-                Coroutine::sleep(rand(1, 10));
-                goto createTableMarkerBeginning;
+            if ($retryCreateTable < 5) {
+                ++$retryCreateTable;
+                Coroutine::sleep(rand(1, 5));
+                goto createTableBeginning;
             }
 
             go(function () use ($throwable) {
                 throw $throwable;
             });
 
-            $rs = false;
+            $isCreateTableSuccessful = false;
         }
 
-        return $rs;
+        // 设置表存在的缓存
+        // 如果创建表成功，并且不是强制创建表，就设置表存在的缓存
+        if ($isCreateTableSuccessful && ! $isCompulsionCreateTable) {
+            $retryCreateTableMarker = 0;
+            setCreateTableMarkerBeginning:
+            try {
+                $redis->set($key, 1, $expiryTime);
+            } catch (Throwable $throwable) {
+                if ($retryCreateTableMarker < 2) {
+                    ++$retryCreateTableMarker;
+                    Coroutine::sleep(rand(1, 3));
+                    goto setCreateTableMarkerBeginning;
+                }
+
+                go(function () use ($throwable) {
+                    throw $throwable;
+                });
+            }
+        }
+
+        return $isCreateTableSuccessful;
     }
 
     /**
@@ -762,13 +803,15 @@ trait BaseDb
      * @param array|string $connection 数据库连接 默认：default
      * @param array|string $table 表名
      * @param null|bool $isThrowableDropTable 是否异常删除表 true:是 false:否 默认：false
+     * @param null|bool $isCompulsionCreateTable 是否强制创建表 true:是 false:否 默认：false
      * @return array
      * @throws Throwable
      */
     public static function handleParameters(
         array|string $connection,
         array|string $table,
-        ?bool $isThrowableDropTable = false
+        ?bool $isThrowableDropTable = false,
+        ?bool $isCompulsionCreateTable = false
     ) {
         $platform = $connection;
         $_table = $table;
@@ -777,7 +820,7 @@ trait BaseDb
         $connection = data_get($baseConfig, Constant::CONNECTION);
         $table = data_get($baseConfig, Constant::DB_EXECUTION_PLAN_TABLE);
 
-        static::handleDynamicCreateTable($connection, $table, $isThrowableDropTable);
+        static::handleDynamicCreateTable($connection, $table, $isThrowableDropTable, $isCompulsionCreateTable);
 
         return $baseConfig;
     }
@@ -790,7 +833,7 @@ trait BaseDb
      */
     public static function getCurrentModel(array|string $connection, array|string $table)
     {
-//                static::handleParameters($connection, $table);
+        //                static::handleParameters($connection, $table);
 
         $retry = 0;
         beginning:
