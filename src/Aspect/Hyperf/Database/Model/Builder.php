@@ -341,6 +341,7 @@ class Builder extends AbstractAspect
                             //                            var_dump($debug, $throwableMessage, $tableTemplate, $connection, $table);
                             $isCreateTableSuccessful = static::handleDynamicCreateTable($connection, $table, false, true, $tableTemplate);
 
+                            // 如果创建表成功并且没有超过重试次数，就重试当前操作
                             if ($isCreateTableSuccessful && $retryNum < 2) {
                                 Context::set($retryKey, $retryNum + 1);
 

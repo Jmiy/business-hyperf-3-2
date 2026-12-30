@@ -18,7 +18,9 @@ use Closure;
 use Hyperf\Collection\Arr;
 use Hyperf\Coroutine\Coroutine;
 use Hyperf\Database\ConnectionInterface;
+use Hyperf\Database\Model\Builder as ModelBuilder;
 use Hyperf\Database\Model\Relations\Relation;
+use Hyperf\Database\Query\Builder;
 use Hyperf\DbConnection\Db as DB;
 use Hyperf\DbConnection\Model\Model;
 use Throwable;
@@ -124,11 +126,45 @@ trait BaseDb
     }
 
     /**
+     * 添加.
+     * @param array $columns 数据
+     * @param Builder|Closure|ModelBuilder|string $query
+     * @param array|string $connection 数据库连接 默认：default
+     * @param null|array|string $table 表名 默认使用model配置的表名
+     * @return bool
+     * @throws Throwable
+     */
+    public static function insertUsing(array $columns, Builder|Closure|ModelBuilder|string $query, array|string $connection = Constant::DB_CONNECTION_DEFAULT, null|array|string $table = null): bool
+    {
+        if (empty($columns)) {
+            return false;
+        }
+
+        return static::getModel($connection, $table)->insertUsing($columns, $query);
+    }
+
+    /**
+     * Insert new records into the table using a subquery while ignoring errors.
+     */
+    public static function insertOrIgnoreUsing(array $columns, array|Builder|Closure|ModelBuilder|string $query, array|string $connection = Constant::DB_CONNECTION_DEFAULT, null|array|string $table = null): int
+    {
+        return static::getModel($connection, $table)->insertOrIgnoreUsing($columns, $query);
+    }
+
+    /**
+     * Insert ignore a new record into the database.
+     */
+    public static function insertOrIgnore(array $values, array|string $connection = Constant::DB_CONNECTION_DEFAULT, null|array|string $table = null): int
+    {
+        return static::getModel($connection, $table)->insertOrIgnore($values);
+    }
+
+    /**
      * 更新.
      * @param array $where 更新的条件
      * @param array $data 更新的数据
-     * @param null|array $handleData 执行更新时要附加的操作
-     * @param null|array|string $connection 数据库连接 默认：default
+     * @param array $handleData 执行更新时要附加的操作
+     * @param array|string $connection 数据库连接 默认：default
      * @param null|array|string $table 表名 默认使用model配置的表名
      * @throws Throwable
      */
@@ -161,6 +197,34 @@ trait BaseDb
         //
         //            throw $throwable;
         //        }
+    }
+
+    /**
+     * Insert or update a record matching the attributes, and fill it with values.
+     * @param array $attributes where条件
+     * @param array $values 添加的数据
+     * @param array|string $connection
+     * @param array|string|null $table
+     * @return bool
+     */
+    public static function updateOrInsert(array $attributes, array $values = [], array|string $connection = Constant::DB_CONNECTION_DEFAULT, null|array|string $table = null): bool
+    {
+        return static::getModel($connection, $table)->updateOrInsert($attributes, $values);
+    }
+
+    /**
+     * Insert new records or update the existing ones.
+     *
+     * @param array $values
+     * @param array|string $uniqueBy
+     * @param null|array $update
+     * @param array|string $connection
+     * @param array|string|null $table
+     * @return int
+     */
+    public static function upsert(array $values, array|string $uniqueBy, null|array $update = null, array|string $connection = Constant::DB_CONNECTION_DEFAULT, null|array|string $table = null): int
+    {
+        return static::getModel($connection, $table)->upsert($values, $uniqueBy, $update);
     }
 
     /**
@@ -713,6 +777,7 @@ trait BaseDb
      * @param null|bool $isCompulsionCreateTable 是否强制创建表 true:是 false:否 默认：false
      * @param null|string $tableTemplate 表模版
      * @param null|string $tablePrefix 表前缀
+     * @return bool|null
      */
     public static function handleDynamicCreateTable(
         array|string $connection,
@@ -721,12 +786,12 @@ trait BaseDb
         ?bool $isCompulsionCreateTable = false,
         ?string $tableTemplate = null,
         ?string $tablePrefix = null
-    ): bool {
+    ): null|bool {
         $isCreateTableSuccessful = null;
 
         $tableTemplate = $tableTemplate === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'table_template' . Constant::LINKER . static::getModelAlias()::TABLE_PREFIX) : $tableTemplate;
         if (empty($tableTemplate)) {
-            return $rs;
+            return $isCreateTableSuccessful;
         }
         $tablePrefix = $tablePrefix === null ? config(Constant::DATABASES . Constant::LINKER . $connection . Constant::LINKER . 'prefix') : $tablePrefix;
         $tableData = [
