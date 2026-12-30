@@ -269,6 +269,8 @@ class Builder extends AbstractAspect
         switch ($method) {
             case 'insert':
             case 'insertGetId':
+            case 'insertOrIgnore':
+            case 'upsert':
                 data_set($parameters, '0', $this->getAttributesData($proceedingJoinPoint, data_get($parameters, '0', []), data_get(static::$dbOperation, 1, null)));
                 data_set($proceedingJoinPoint->arguments, $parametersKey, $parameters);
                 break;
